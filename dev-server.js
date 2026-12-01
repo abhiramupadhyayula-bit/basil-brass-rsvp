@@ -1,0 +1,16 @@
+// Local preview only (Vercel runs api/*.js itself): node dev-server.js
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import * as run from "./api/run.js";
+import * as tpl from "./api/template.js";
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  const routes = { "/api/run": run, "/api/template": tpl };
+  const mod = routes[url.pathname];
+  if (!mod) { res.setHeader("content-type", "text/html"); return res.end(await readFile("index.html")); }
+  const chunks = []; for await (const c of req) chunks.push(c);
+  const request = new Request(url, { method: req.method, headers: req.headers, body: ["GET","HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks) });
+  const handler = mod[req.method]; if (!handler) { res.statusCode = 405; return res.end(); }
+  const r = await handler(request);
+  res.writeHead(r.status, Object.fromEntries(r.headers)); res.end(Buffer.from(await r.arrayBuffer()));
+}).listen(3000, () => console.log("http://localhost:3000"));
