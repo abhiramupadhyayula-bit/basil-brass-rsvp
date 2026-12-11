@@ -9,7 +9,7 @@ import { startEvent, reportFileError, tick, loadRun, publicView } from "../lib/l
 
 function notConfigured() {
   const missing = [];
-  if (!hasMail()) missing.push("GMAIL_USER and GMAIL_APP_PASSWORD");
+  if (!hasMail()) missing.push("an email sender (BREVO_API_KEY + MAIL_FROM, or GMAIL_USER + GMAIL_APP_PASSWORD)");
   if (!hasStore()) missing.push("a Redis store (KV_REST_API_URL / KV_REST_API_TOKEN or UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN)");
   return missing.length
     ? json({ ok: false, errors: [`The server is not set up to send email yet. Missing: ${missing.join("; ")}.`] }, 503)
@@ -38,7 +38,7 @@ export async function POST(request) {
       }, 400);
     }
 
-    const run = await startEvent(parsed);
+    const run = await startEvent(parsed, Date.now(), process.env.APP_URL || new URL(request.url).origin);
     return json(publicView(run));
   } catch (err) {
     return json({ ok: false, errors: ["Something went wrong while starting the event: " + (err?.message || err)] }, 500);

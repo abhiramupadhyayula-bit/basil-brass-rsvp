@@ -3,7 +3,7 @@
 import * as XLSX from "xlsx";
 import { useFakeMail, getMail, replyText } from "../lib/mail.js";
 import { useMemoryStore, loadRun } from "../lib/store.js";
-import { startEvent, tick, publicView } from "../lib/live.js";
+import { startEvent, tick, publicView, guestStatus, webReply } from "../lib/live.js";
 import { parseWorkbook } from "../lib/parse.js";
 import { POST } from "../api/events.js";
 
@@ -126,6 +126,49 @@ const body = await res.json();
 check("bad file -> 400", res.status === 400);
 check("bad file -> host emailed the problem", body.host_notified === true && mail.sent.at(-1).to === "host@x.com" && /G009 has no email/.test(mail.sent.at(-1).body));
 check("bad file -> no guest emails", mail.sent.length === count + 1);
+
+// ---- Reply links (send-only service such as Brevo): guests answer on the reply page ----
+mail.usesReplyLinks = true;
+const p3 = parseWorkbook(wb({ Guests: [guests[0], guests[1], guests[2], guests[3], guests[4], guests[5]],
+  Event: [event[0], ["EV-03", "Offsite", 3, "host@x.com", 15, 45]] }));
+const T3 = at(300);
+const r3 = await startEvent(p3, T3, "https://bb.example.app/");
+const inv = mail.sent.find((e) => e.subject.startsWith("[EV-03]") && e.guestId === "G002");
+const link = inv.body.match(/https:\/\/bb\.example\.app\/reply\.html\?\S+/)?.[0];
+check("invite carries the guest's reply link", Boolean(link) && /Please use the link below/.test(inv.body));
+check("guest emails reply-to the host", inv.replyTo === "host@x.com");
+const q = new URL(link).searchParams;
+const tok = { r: q.get("r"), g: q.get("g"), t: q.get("t") };
+const st0 = await guestStatus(tok.r, tok.g, tok.t, T3 + 1 * MIN);
+check("reply page loads for the guest", st0.ok && st0.open && st0.guest.id === "G002" && st0.event.id === "EV-03");
+check("wrong token is refused", !(await guestStatus(tok.r, tok.g, "nope", T3 + 1 * MIN)).ok);
+check("token for one guest can't answer for another", !(await webReply(tok.r, "G001", tok.t, "No", T3 + 2 * MIN)).ok);
+let w = await webReply(tok.r, tok.g, tok.t, "Yes, will bring my wife. She's vegetarian.", T3 + 3 * MIN);
+check("web reply recorded as yes +1", w.ok && w.stage === "yes" && /with 1 guest/.test(w.outcome));
+const tokOf = async (gid) => {
+  const e = mail.sent.find((x) => x.subject.startsWith("[EV-03]") && x.guestId === gid);
+  const u = new URL(e.body.match(/https:\/\/\S+/)[0]).searchParams; return { r: u.get("r"), g: u.get("g"), t: u.get("t") };
+};
+const k3 = await tokOf("G003");
+w = await webReply(k3.r, k3.g, k3.t, "Maybe, let me check", T3 + 4 * MIN);
+check("unclear web reply -> clarification email + page asks again", w.stage === "awaiting_clarification" && w.open && sentTo("kavya@x.com", "clarification").some((e) => e.subject.startsWith("[EV-03]") && /reply\.html/.test(e.body)));
+w = await webReply(k3.r, k3.g, k3.t, "Yes I'll be there", T3 + 6 * MIN);
+check("clear answer after clarification -> yes", w.stage === "yes");
+const k5 = await tokOf("G005");
+w = await webReply(k5.r, k5.g, k5.t, "Please stop emailing me", T3 + 7 * MIN);
+check("opt-out through the page closes the form", w.stage === "opted_out" && !w.open);
+w = await webReply(k5.r, k5.g, k5.t, "Actually yes", T3 + 8 * MIN);
+check("answer after opting out changes nothing", w.stage === "opted_out");
+check("empty answer refused", !(await webReply(tok.r, tok.g, tok.t, "   ", T3 + 9 * MIN)).ok);
+await tick(T3 + 16 * MIN);
+check("reminder (with link) to silent guests only", sentTo("ananya@x.com", "reminder").some((e) => e.subject.startsWith("[EV-03]") && /reply\.html/.test(e.body)) && !sentTo("neha@x.com", "reminder").some((e) => e.subject.startsWith("[EV-03]")));
+w = await webReply(tok.r, tok.g, tok.t, "Yes", T3 + 50 * MIN);
+check("answer after the window closes is refused politely", /already closed/.test(w.note || ""));
+const f3 = mail.sent.find((e) => e.subject === "[EV-03] Final headcount");
+check("EV-03 final headcount sent", Boolean(f3) && /G002 \| ATTENDING \| 2/.test(f3.body) && /G003 \| ATTENDING \| 1/.test(f3.body) && /Total headcount: 3/.test(f3.body));
+check("EV-03 silent VIP escalated", mail.sent.some((e) => e.subject === "[EV-03] ESCALATION [G001]"));
+check("page shows the final outcome", (await guestStatus(tok.r, tok.g, tok.t, T3 + 51 * MIN)).outcome === "Your seat is confirmed (2 seats).");
+mail.usesReplyLinks = false;
 
 // ---- Reply cleaning ----
 check("reply cleaning drops quotes", replyText("Yes\n\n> old\n> text") === "Yes");

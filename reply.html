@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RSVP · Basil &amp; Brass</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌿</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Gloock&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F3F5F1;--surface:#FFFFFF;--ink:#1C2B22;--muted:#5B6B61;--line:#D6DDD5;--basil:#2F5A40;--basil-soft:#E2ECE4;--brass:#9A7433;--brass-soft:#F4ECDD;--bad:#A23B2A;--bad-soft:#F8E6E2;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#121A15;--surface:#1A241E;--ink:#E6ECE7;--muted:#9AAA9F;--line:#2E3B33;--basil:#8CC4A0;--basil-soft:#1F3428;--brass:#D9B26E;--brass-soft:#2E2718;--bad:#F0907F;--bad-soft:#3A201B;color-scheme:dark}}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:560px;margin:0 auto;padding:40px 16px 64px}
+.card{background:var(--surface);border:1px solid var(--line);border-top:6px solid var(--basil);border-radius:4px;padding:28px 24px}
+.kicker{color:var(--brass);font-weight:600;font-size:.85rem;letter-spacing:.06em;text-transform:uppercase;margin:0 0 6px}
+h1{font:400 clamp(1.7rem,6vw,2.3rem)/1.1 Gloock,Georgia,serif;margin:0 0 14px}
+p{margin:0 0 14px}
+.muted{color:var(--muted)}
+ol{margin:0 0 18px;padding-left:22px;color:var(--muted)}
+label{display:block;font-weight:600;margin:0 0 6px}
+textarea{width:100%;min-height:130px;font:inherit;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);resize:vertical}
+button{display:block;width:100%;margin-top:14px;font:600 1rem Figtree,system-ui,sans-serif;border:0;border-radius:6px;padding:13px 18px;cursor:pointer;background:var(--basil);color:var(--surface)}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
+.status{border-left:4px solid var(--basil);background:var(--basil-soft);padding:12px 14px;border-radius:4px;margin:0 0 18px}
+.status.warn{border-left-color:var(--brass);background:var(--brass-soft)}
+.status.bad{border-left-color:var(--bad);background:var(--bad-soft)}
+.foot{color:var(--muted);font-size:.85rem;margin-top:18px}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="card" id="card"><p class="muted">Loading your invitation…</p></div>
+  <p class="foot">Basil &amp; Brass Events · Your answer goes only to the event host.</p>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const q = new URLSearchParams(location.search);
+const key = { r: q.get("r"), g: q.get("g"), t: q.get("t") };
+
+function show(d) {
+  const card = $("#card");
+  if (!d.ok) { card.innerHTML = `<p class="kicker">RSVP</p><h1>Link not working</h1><div class="status bad">${esc(d.error)}</div>`; return; }
+  const name = d.event.name || d.event.id;
+  const closes = new Date(d.closes_at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  let h = `<p class="kicker">[${esc(d.event.id)}] RSVP</p><h1>${esc(name)}</h1>
+    <p>Hi ${esc(d.guest.name || "there")}.</p>`;
+  const understood = d.stage === "yes" ? `${d.outcome}${d.dietary?.length ? ` Dietary: ${d.dietary.join(", ")}.` : ""}` : d.outcome;
+  if (d.note) h += `<div class="status ${d.stage === "awaiting_clarification" ? "warn" : ""}">${esc(d.note)}${d.stage === "yes" ? `<br><b>${esc(understood)}</b>` : ""}</div>`;
+  else if (d.stage !== "pending") h += `<div class="status">${esc(understood)}</div>`;
+  if (d.open) {
+    h += `<p class="muted">${d.stage === "yes" ? "Need to change your answer? Tell us here:" : "Tell us in your own words:"}</p>
+      <ol><li>Are you coming?</li><li>Are you bringing anyone? If so, how many?</li><li>Any dietary requirements for you or your guests?</li></ol>
+      <form id="f"><label for="text">Your answer</label>
+      <textarea id="text" required maxlength="2000" placeholder="e.g. Yes! I'll bring my wife, she's vegetarian."></textarea>
+      <button id="send" type="submit">Send my answer</button></form>
+      <p class="foot">Answers close at ${esc(closes)}. If you'd rather not get emails about this event, just say so.</p>`;
+  }
+  card.innerHTML = h;
+  const f = $("#f");
+  if (f) f.addEventListener("submit", send);
+}
+
+async function send(ev) {
+  ev.preventDefault();
+  const btn = $("#send"); btn.disabled = true; btn.textContent = "Sending…";
+  try {
+    const res = await fetch("/api/reply", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...key, text: $("#text").value }) });
+    show(await res.json());
+  } catch {
+    btn.disabled = false; btn.textContent = "Send my answer";
+    alertMsg("We couldn't send that. Check your connection and try again.");
+  }
+}
+function alertMsg(m) { const d = document.createElement("div"); d.className = "status bad"; d.textContent = m; $("#f").prepend(d); }
+
+fetch(`/api/reply?r=${encodeURIComponent(key.r || "")}&g=${encodeURIComponent(key.g || "")}&t=${encodeURIComponent(key.t || "")}`, { cache: "no-store" })
+  .then((r) => r.json()).then(show)
+  .catch(() => show({ ok: false, error: "We couldn't load your invitation. Please try again in a minute." }));
+</script>
+</body>
+</html>

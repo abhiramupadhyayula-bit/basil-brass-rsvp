@@ -1,7 +1,7 @@
 # Basil & Brass: headcount from a guest list
 
-Upload one event's guest list (.xlsx). The app **emails every guest for real**, reads their replies from the
-inbox as they arrive, sends reminders and one clarifying question when a reply is unclear, seats guests within
+Upload one event's guest list (.xlsx). The app **emails every guest for real**. Each guest answers in their
+own words through a personal reply link in the email (or, with Gmail set up, by simply replying), sends reminders and one clarifying question when a reply is unclear, seats guests within
 venue capacity (VIPs first, then reply order), waitlists the rest, escalates VIPs who never replied, and when
 the RSVP window closes sends the host one **Final headcount** email.
 It talks to guests and the host only. **It never contacts the caterer**: the host reviews the final
@@ -26,6 +26,7 @@ without emailing anyone. Useful for checking the rules.
 | `POST /api/events` | Upload the workbook (multipart field `file`). Validates it, emails every guest, returns the run id |
 | `GET /api/events?id=<run id>` | Where the event stands now (also reads new replies and sends due emails) |
 | `GET /api/tick` | The scheduler: read replies, send due reminders, close windows. Call every minute |
+| `GET/POST /api/reply` | Guest reply link: what we have on record / the guest's answer |
 | `POST /api/run` | Simulator: whole event in one request from typed replies, nothing emailed |
 | `GET /api/template` | Sample workbook |
 
@@ -45,11 +46,11 @@ to fix. If the host email itself is missing, the problems are shown on screen in
 | Stage | What happens |
 |---|---|
 | Trigger | Host uploads the workbook; then a scheduler calls `/api/tick` every minute |
-| Input | `lib/parse.js` reads the sheets; `lib/mail.js` reads guest replies from the Gmail inbox |
+| Input | `lib/parse.js` reads the sheets; guests' answers arrive through their reply link (`reply.html`), or the Gmail inbox |
 | Context | Event rules (capacity, reminder gap, window, VIP list) and each guest's state, kept in Redis (`lib/store.js`) |
 | Processing | `lib/parse.js` validates; `lib/engine.js` applies every rule: reminders, clarification, opt-outs, seating |
 | AI | `lib/ai.js` reads each free-text reply into `{intent, plus_ones, dietary}` |
-| Output | Real emails through Gmail: invites, reminders, clarifications, confirmations, waitlist notices, Final headcount, escalations |
+| Output | Real emails (Brevo or Gmail): invites, reminders, clarifications, confirmations, waitlist notices, Final headcount, escalations |
 | Human gate | Host reviews the final headcount before anything reaches the caterer |
 
 The AI only interprets text. Every decision (who is emailed, who gets a seat) is plain code, so the
@@ -71,25 +72,32 @@ functions in `lib/engine.js`.
 
 ## Setup (once)
 
-1. **Gmail**: use a spare Gmail account. Turn on 2-Step Verification, then create an **App password**
-   (Google Account → Security → App passwords). IMAP is on by default for Gmail.
-2. **Storage**: in Vercel → your project → Storage → create an **Upstash Redis** (KV) database and connect it.
+1. **Email (Brevo, free)**: sign up at brevo.com. Under **Senders, Domains & Dedicated IPs → Senders**, add the
+   address emails should come from and click the verification link Brevo sends to it. Then create an API key under
+   **SMTP & API → API Keys**. The free plan sends 300 emails a day.
+2. **Storage**: in Vercel → your project → Storage → create an **Upstash for Redis** database and connect it.
    This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` automatically.
-3. **Environment variables** (Vercel → Settings → Environment Variables):
+3. **Environment variables** (Vercel → Settings → Environment Variables), then **Redeploy**:
 
    | Name | Value |
    |---|---|
-   | `GMAIL_USER` | the Gmail address, e.g. `basilbrass.rsvp@gmail.com` |
-   | `GMAIL_APP_PASSWORD` | the 16-character app password |
+   | `BREVO_API_KEY` | the Brevo API key |
+   | `MAIL_FROM` | the sender address you verified in Brevo |
+   | `MAIL_FROM_NAME` | optional, default `Basil & Brass Events` |
    | `ANTHROPIC_API_KEY` | optional: AI reading of replies (otherwise rule-based) |
 
-   Redeploy after adding them.
 4. **Scheduler**: nothing to set up. `.github/workflows/tick.yml` calls `/api/tick` about every 5 minutes
-   from GitHub, and the dashboard page moves the event forward every time it refreshes.
+   from GitHub, and the dashboard and reply pages move the event forward every time they load.
    Optional, for tighter timing: set `CRON_SECRET` in Vercel (and as a GitHub Actions secret), and add a
    [cron-job.org](https://cron-job.org) job calling `/api/tick?key=<CRON_SECRET>` every minute.
 
-Gmail allows about 500 emails a day from a personal account, which covers several 120-guest events.
+**How guests answer with Brevo:** every invite, reminder and clarifying email carries the guest's own reply link
+(a private token, so nobody can answer for someone else). The page reads their answer, shows what was understood,
+and lets them change it until the window closes. If a guest hits *Reply* instead, the email goes to the host
+(Reply-To), so nothing is lost.
+
+**Optional, Gmail instead of Brevo:** set `GMAIL_USER` + `GMAIL_APP_PASSWORD` (a Google app password). The app then
+also reads email replies from that inbox, and reply links keep working. Gmail is used if both are set.
 
 ## Run locally
 ```bash
