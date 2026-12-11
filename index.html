@@ -45,6 +45,11 @@ button,.btn{display:inline-block;font:600 1rem Figtree,system-ui,sans-serif;bord
 .primary{background:var(--basil);color:var(--surface);width:100%;margin-top:18px}
 .primary:disabled{opacity:.55;cursor:wait}
 .link{color:var(--basil);font-weight:600}
+.check{display:flex;gap:8px;align-items:center;font-weight:500;margin-top:16px}
+.check input{position:static;opacity:1;width:auto;height:auto}
+.live{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:baseline;margin:0 0 18px;color:var(--muted)}
+.live b{color:var(--ink)}
+.stage{font-size:.85rem;color:var(--muted)}
 :focus-visible{outline:3px solid var(--brass);outline-offset:2px}
 .empty{color:var(--muted);border:1px dashed var(--line);border-radius:6px;padding:40px 24px;text-align:center}
 /* The place card: the one bold element */
@@ -74,7 +79,7 @@ button,.btn{display:inline-block;font:600 1rem Figtree,system-ui,sans-serif;bord
 details{border-bottom:1px solid var(--line);padding:10px 0}
 summary{cursor:pointer;display:flex;gap:12px;align-items:baseline;list-style:none}
 summary::-webkit-details-marker{display:none}
-.min{flex:0 0 52px;color:var(--muted);font-size:.85rem}
+.min{flex:0 0 76px;color:var(--muted);font-size:.85rem}
 .sub{flex:1;min-width:0;overflow-wrap:anywhere}
 .type{flex:0 0 auto;font-size:.8rem;color:var(--muted)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 "JetBrains Mono",ui-monospace,monospace;background:var(--bg);border-radius:4px;padding:12px;margin:10px 0 0}
@@ -87,7 +92,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 "JetBrains Mono",u
   <header>
     <div>
       <h1>Basil &amp; Brass headcount</h1>
-      <p>Upload one event’s guest list. Guests are invited, reminded and asked to clarify, then the host gets one final headcount. The caterer is never contacted.</p>
+      <p>Upload one event’s guest list. Every guest gets a real email, replies are read as they arrive, reminders and clarifying questions go out on time, and when the RSVP window closes the host gets one Final headcount email. The caterer is never contacted.</p>
     </div>
     <a class="link" href="/api/template">Download sample file</a>
   </header>
@@ -101,11 +106,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 "JetBrains Mono",u
       <input type="file" id="file" name="file" accept=".xlsx,.xls">
       <p class="hint">Sheets: Guests (ID, name, email, VIP) and Event (ID, name, capacity, host email, reminder minutes, window minutes). An optional Replies sheet holds guest replies.</p>
 
-      <label for="replies">Guest replies (optional)</label>
-      <textarea id="replies" spellcheck="false" placeholder='[{"guest_id":"G001","minute":10,"text":"Yes, will bring my wife"}]'></textarea>
-      <p class="hint">Replies in the order they arrive. Minute = minutes after the first email.</p>
+      <label class="check"><input type="checkbox" id="sim"> Simulate only (no real emails)</label>
+      <div id="simbox" hidden>
+        <label for="replies">Guest replies to simulate</label>
+        <textarea id="replies" spellcheck="false" placeholder='[{"guest_id":"G001","minute":10,"text":"Yes, will bring my wife"}]'></textarea>
+        <p class="hint">Runs the whole timeline instantly using the Replies sheet or the replies typed here. Nothing is emailed.</p>
+      </div>
 
-      <button class="primary" id="run" type="submit">Run event</button>
+      <button class="primary" id="run" type="submit">Start event and email guests</button>
+      <p class="hint" id="livehint">Guests are emailed as soon as you press start. Keep this page open or come back to its link to watch replies arrive.</p>
     </form>
 
     <section id="out" aria-live="polite">
@@ -123,23 +132,66 @@ file.addEventListener("change", () => { $("#fname").innerHTML = file.files[0] ? 
 ["dragleave","drop"].forEach((e) => drop.addEventListener(e, () => drop.classList.remove("over")));
 drop.addEventListener("drop", (ev) => { ev.preventDefault(); if (ev.dataTransfer.files[0]) { file.files = ev.dataTransfer.files; file.dispatchEvent(new Event("change")); } });
 
+$("#sim").addEventListener("change", () => { const on = $("#sim").checked; $("#simbox").hidden = !on; $("#livehint").hidden = on; $("#run").textContent = on ? "Run simulation" : "Start event and email guests"; });
+const buttonLabel = () => ($("#sim").checked ? "Run simulation" : "Start event and email guests");
+
 $("#form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const out = $("#out");
   if (!file.files[0]) { out.innerHTML = alertBox("No file chosen", ["Choose the event’s .xlsx guest list first."]); return; }
+  const sim = $("#sim").checked;
   const fd = new FormData();
   fd.append("file", file.files[0]);
   const rep = $("#replies").value.trim();
-  if (rep) fd.append("replies", rep);
-  const btn = $("#run"); btn.disabled = true; btn.textContent = "Running event…";
+  if (sim && rep) fd.append("replies", rep);
+  const btn = $("#run"); btn.disabled = true; btn.textContent = sim ? "Running…" : "Emailing guests…";
   try {
-    const res = await fetch("/api/run", { method: "POST", body: fd });
+    const res = await fetch(sim ? "/api/run" : "/api/events", { method: "POST", body: fd });
     const data = await res.json();
-    out.innerHTML = data.ok ? render(data) : renderError(data);
+    if (!data.ok) out.innerHTML = renderError(data);
+    else if (sim) out.innerHTML = render(data);
+    else { history.replaceState(null, "", "?id=" + encodeURIComponent(data.runId)); showLive(data); }
   } catch (e) {
     out.innerHTML = alertBox("Couldn’t reach the server", [String(e.message || e)]);
-  } finally { btn.disabled = false; btn.textContent = "Run event"; }
+  } finally { btn.disabled = false; btn.textContent = buttonLabel(); }
 });
+
+// ---- Live event: poll until the window closes ----
+let timer = null;
+const STAGE = { pending: "Waiting for reply", yes: "Coming", declined: "Declined", opted_out: "Asked not to be emailed",
+  awaiting_clarification: "Asked to clarify", unclear_final: "Still unclear: not attending" };
+async function poll(id) {
+  try {
+    const res = await fetch("/api/events?id=" + encodeURIComponent(id), { cache: "no-store" });
+    const data = await res.json();
+    if (!data.ok) { $("#out").innerHTML = renderError(data); return; }
+    showLive(data);
+  } catch { /* try again on the next poll */ }
+}
+function showLive(d) {
+  clearTimeout(timer);
+  const out = $("#out");
+  if (d.status === "closed") {
+    out.innerHTML = `<p class="live"><span>Run <b>${esc(d.runId)}</b></span><span>Window closed</span></p>` + render(d);
+    return;
+  }
+  const left = Math.max(0, Math.ceil((Date.parse(d.closes_at) - Date.now()) / 60000));
+  let h = `<p class="live"><span>Run <b>${esc(d.runId)}</b></span><span>Started ${esc(new Date(d.started_at).toLocaleTimeString())}</span>
+    <span>Window closes in <b>${left} min</b> (${esc(new Date(d.closes_at).toLocaleTimeString())})</span></p>`;
+  if (d.unsent?.length) h += alertBox("Some emails haven’t gone out yet and will be retried", d.unsent.map((u) => `${u.to}: ${u.lastError || "waiting"}`), "warn");
+  if (d.warnings?.length) h += alertBox("Worth checking", d.warnings, "warn");
+  h += `<article class="card"><p class="subject">${esc(d.event.name || d.event.id)} · RSVPs so far</p>
+    <p class="to">The host gets the Final headcount email when the window closes. This page updates every 20 seconds.</p>
+    <div class="scroll"><table class="rows"><tbody>${d.guests.map((g) => `<tr>
+      <td>${esc(g.guestId)}${g.vip ? '<span class="vip">VIP</span>' : ""}</td><td>${esc(g.name)}</td>
+      <td class="stage">${esc(STAGE[g.stage] || g.stage)}${g.stage === "yes" && g.plus_ones ? ` (+${g.plus_ones})` : ""}${g.reminders ? ` · ${g.reminders} reminder${g.reminders > 1 ? "s" : ""}` : ""}</td>
+      <td>${g.dietary.length ? esc(g.dietary.join(", ")) : ""}</td></tr>`).join("")}</tbody></table></div></article>`;
+  h += `<h2>Emails sent so far (${d.emails.length})</h2>` + emailList(d.emails);
+  out.innerHTML = h;
+  timer = setTimeout(() => poll(d.runId), 20000);
+}
+const startId = new URLSearchParams(location.search).get("id");
+if (startId) poll(startId);
 
 function alertBox(title, items, cls = "") {
   return `<div class="alert ${cls}"><h3>${esc(title)}</h3><ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`;
@@ -157,8 +209,8 @@ function render(d) {
   const f = d.final_headcount, s = d.summary;
   const diets = Object.entries(s.dietary);
   let h = "";
-  if (d.escalations.length) h += alertBox(`${d.escalations.length} VIP${d.escalations.length > 1 ? "s" : ""} didn’t reply`, d.escalations.map((e) => e.subject), "esc");
-  if (d.warnings.length) h += alertBox("Worth checking", d.warnings, "warn");
+  if (d.escalations?.length) h += alertBox(`${d.escalations.length} VIP${d.escalations.length > 1 ? "s" : ""} didn’t reply`, d.escalations.map((e) => e.subject), "esc");
+  if (d.warnings?.length) h += alertBox("Worth checking", d.warnings, "warn");
   h += `<article class="card">
     <p class="subject">${esc(f.subject)}</p>
     <p class="to">To ${esc(f.to)} · ${esc(d.event.name || d.event.id)}</p>
@@ -178,7 +230,7 @@ function render(d) {
 
 function emailList(list, open = false) {
   return list.map((e) => `<details ${open ? "open" : ""}><summary>
-    <span class="min">min ${e.minute}</span><span class="sub">${esc(e.subject)}</span><span class="type">${esc((e.type || "").replace("_", " "))}</span></summary>
+    <span class="min">${e.sent_at ? esc(new Date(e.sent_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})) : 'min ' + e.minute}</span><span class="sub">${esc(e.subject)}</span><span class="type">${esc((e.type || "").replace("_", " "))}</span></summary>
     <pre>To: ${esc(e.to)}\n\n${esc(e.body)}</pre></details>`).join("");
 }
 </script>

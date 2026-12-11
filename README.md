@@ -1,81 +1,99 @@
 # Basil & Brass: headcount from a guest list
 
-Upload one event's guest list (.xlsx). The app invites every guest, sends reminders, asks one clarifying
-question when a reply is unclear, seats guests within venue capacity (VIPs first, then reply order),
-waitlists the rest, escalates VIPs who never replied, and sends the host one **Final headcount** email.
+Upload one event's guest list (.xlsx). The app **emails every guest for real**, reads their replies from the
+inbox as they arrive, sends reminders and one clarifying question when a reply is unclear, seats guests within
+venue capacity (VIPs first, then reply order), waitlists the rest, escalates VIPs who never replied, and when
+the RSVP window closes sends the host one **Final headcount** email.
 It talks to guests and the host only. **It never contacts the caterer**: the host reviews the final
 headcount and forwards it (human review gate).
 
-Live app: `https://<your-project>.vercel.app`
+Live app: `https://basil-brass-rsvp-rust.vercel.app`
 
 ## How to use
 
-**In the browser:** open the live link, choose the .xlsx, optionally paste guest replies, press **Run event**.
-Download a sample file from `/api/template`.
+1. Open the live link and choose the event's .xlsx (download a sample from `/api/template`).
+2. Press **Start event and email guests**. Every guest gets an invite straight away.
+3. Guests reply to the email in their own words. The page shows each guest's status and every email sent,
+   and updates every 20 seconds. Bookmark its link (`?id=...`) to come back later.
+4. When the window closes, the host receives `[EV-01] Final headcount` and any `[EV-01] ESCALATION [G004]` emails.
 
-**From a script:** `POST /api/run`
+**Simulate only** (tick the box) runs the whole timeline instantly from the Replies sheet or typed-in replies,
+without emailing anyone. Useful for checking the rules.
 
-```bash
-curl -F "file=@event.xlsx" \
-     -F 'replies=[{"guest_id":"G001","minute":10,"text":"Yes, will bring my wife"}]' \
-     https://<your-project>.vercel.app/api/run
-```
-
-Also accepted: JSON `{"file_base64": "...", "replies": [...]}` or raw .xlsx bytes. `GET /api/run` describes the API.
+### API
+| Route | What it does |
+|---|---|
+| `POST /api/events` | Upload the workbook (multipart field `file`). Validates it, emails every guest, returns the run id |
+| `GET /api/events?id=<run id>` | Where the event stands now (also reads new replies and sends due emails) |
+| `GET /api/tick` | The scheduler: read replies, send due reminders, close windows. Call every minute |
+| `POST /api/run` | Simulator: whole event in one request from typed replies, nothing emailed |
+| `GET /api/template` | Sample workbook |
 
 ### Workbook
 | Sheet | Columns |
 |---|---|
 | Guests | Guest ID, Name, Email, VIP |
 | Event (one row) | Event ID, Event Name, Venue Capacity, Host Email, Reminder After Minutes, RSVP Window Minutes |
-| Replies (optional) | Guest ID, Minute, Reply Text |
+| Replies (optional, simulator only) | Guest ID, Minute, Reply Text |
 
-Headers are matched flexibly (case, spaces and punctuation are ignored).
-
-### Response
-- `final_headcount`: the host email, subject `[EV-01] Final headcount`, one `G001 | ATTENDING | 2` line per guest, total headcount and dietary counts
-- `escalations`: `[EV-01] ESCALATION [G004]` per VIP with no reply
-- `emails`: every email sent, with the minute it went out
-- `results`, `summary`, `warnings`, `replies_read`
-
-A file that is incomplete or doesn't make sense returns HTTP 400 with `ok: false`, the list of problems
-and the email to the host. **No guest is emailed.** If the host email itself is missing, the error is
-returned on screen instead.
+A file that is incomplete or doesn't make sense (missing sheet, empty guest list, guest with no email,
+no host email, bad numbers) is rejected: **no guest is emailed**, and the host gets an email listing what
+to fix. If the host email itself is missing, the problems are shown on screen instead.
 
 ## How it works
 
 | Stage | What happens |
 |---|---|
-| Trigger | Host uploads the workbook |
-| Input | `lib/parse.js` reads both sheets |
-| Context | Event rules: capacity, reminder gap, window, VIP list |
-| Processing | `lib/parse.js` validates; `lib/engine.js` runs the timeline, limits reminders and clarifications, allocates seats |
+| Trigger | Host uploads the workbook; then a scheduler calls `/api/tick` every minute |
+| Input | `lib/parse.js` reads the sheets; `lib/mail.js` reads guest replies from the Gmail inbox |
+| Context | Event rules (capacity, reminder gap, window, VIP list) and each guest's state, kept in Redis (`lib/store.js`) |
+| Processing | `lib/parse.js` validates; `lib/engine.js` applies every rule: reminders, clarification, opt-outs, seating |
 | AI | `lib/ai.js` reads each free-text reply into `{intent, plus_ones, dietary}` |
-| Output | Final headcount and escalations to the host; confirmations and waitlist notices to guests |
+| Output | Real emails through Gmail: invites, reminders, clarifications, confirmations, waitlist notices, Final headcount, escalations |
 | Human gate | Host reviews the final headcount before anything reaches the caterer |
 
 The AI only interprets text. Every decision (who is emailed, who gets a seat) is plain code, so the
 venue can never be overbooked by an AI mistake. Without `ANTHROPIC_API_KEY` the app uses a
-rule-based reader, so it always keeps running.
+rule-based reader, so it always keeps running. The live system and the simulator call the same rule
+functions in `lib/engine.js`.
 
 ## Rules and decisions
-- Everyone is emailed at minute 0. Guests with no reply get a reminder every *gap* minutes, at most 2, only before the window closes.
+- Everyone is emailed when the file is uploaded (minute 0).
+- Guests with no reply get a reminder at each *gap* (minute gap, 2 x gap), at most 2, only before the window closes.
 - Declined guests and anyone who asks to be left alone are never emailed again.
 - Unclear reply: one clarifying email. Still unclear, or no answer by close: counted as not attending (`DECLINED`).
 - Plus-ones take seats. A party is seated whole or waitlisted whole, never split.
 - Seating order: VIPs first, then others, each in the order their clear "yes" arrived. A party that doesn't fit is waitlisted and the next one is tried.
-- VIP with no reply: `NO_REPLY`, not counted, separate escalation email to the host.
+- VIP with no reply: `NO_REPLY`, not counted, separate escalation email to the host when the window closes.
 - Replies after the window closes are ignored (listed in `warnings`).
-- Every subject starts with `[EVENT-ID]`.
-- The timeline is simulated in minutes so a whole event can be tested in one request.
+- Replies are matched to guests by sender address; the `[EVENT-ID]` in the subject picks the event if a guest is on more than one.
+- Every subject starts with `[EVENT-ID]`. Emails that fail to send are retried on the next tick.
+
+## Setup (once)
+
+1. **Gmail**: use a spare Gmail account. Turn on 2-Step Verification, then create an **App password**
+   (Google Account → Security → App passwords). IMAP is on by default for Gmail.
+2. **Storage**: in Vercel → your project → Storage → create an **Upstash Redis** (KV) database and connect it.
+   This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` automatically.
+3. **Environment variables** (Vercel → Settings → Environment Variables):
+
+   | Name | Value |
+   |---|---|
+   | `GMAIL_USER` | the Gmail address, e.g. `basilbrass.rsvp@gmail.com` |
+   | `GMAIL_APP_PASSWORD` | the 16-character app password |
+   | `CRON_SECRET` | any long random text |
+   | `ANTHROPIC_API_KEY` | optional: AI reading of replies (otherwise rule-based) |
+
+   Redeploy after adding them.
+4. **Scheduler**: Vercel's free plan only runs cron once a day, so use [cron-job.org](https://cron-job.org) (free):
+   create a job that calls `https://basil-brass-rsvp-rust.vercel.app/api/tick?key=<CRON_SECRET>` **every minute**.
+   The dashboard page also moves the event forward each time it refreshes, as a backup.
+
+Gmail allows about 500 emails a day from a personal account, which covers several 120-guest events.
 
 ## Run locally
 ```bash
 npm install
-npm test            # end-to-end tests
-node dev-server.js  # http://localhost:3000
+npm test            # simulator tests + live-flow tests (fake inbox, fake clock, in-memory store)
+node dev-server.js  # http://localhost:3000 (set the env vars above to send real email)
 ```
-
-## Deploy
-Push to a public GitHub repo, import it in Vercel (no build settings needed), and optionally add
-`ANTHROPIC_API_KEY` under Settings, Environment Variables.

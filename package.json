@@ -4,7 +4,17 @@
   "private": true,
   "type": "module",
   "description": "Basil & Brass: guest list in, reliable headcount out.",
-  "scripts": { "test": "node test/run-tests.js" },
-  "dependencies": { "xlsx": "0.18.5" },
-  "engines": { "node": ">=18" }
+  "scripts": {
+    "test": "node test/run-tests.js && node test/live-tests.js"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1.41.1",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.4",
+    "nodemailer": "^10.6.6",
+    "xlsx": "0.18.5"
+  },
+  "engines": {
+    "node": ">=18"
+  }
 }

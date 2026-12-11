@@ -3,9 +3,11 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import * as run from "./api/run.js";
 import * as tpl from "./api/template.js";
+import * as events from "./api/events.js";
+import * as tickRoute from "./api/tick.js";
 http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  const routes = { "/api/run": run, "/api/template": tpl };
+  const routes = { "/api/run": run, "/api/template": tpl, "/api/events": events, "/api/tick": tickRoute };
   const mod = routes[url.pathname];
   if (!mod) { res.setHeader("content-type", "text/html"); return res.end(await readFile("index.html")); }
   const chunks = []; for await (const c of req) chunks.push(c);
