@@ -81,13 +81,13 @@ functions in `lib/engine.js`.
    |---|---|
    | `GMAIL_USER` | the Gmail address, e.g. `basilbrass.rsvp@gmail.com` |
    | `GMAIL_APP_PASSWORD` | the 16-character app password |
-   | `CRON_SECRET` | any long random text |
    | `ANTHROPIC_API_KEY` | optional: AI reading of replies (otherwise rule-based) |
 
    Redeploy after adding them.
-4. **Scheduler**: Vercel's free plan only runs cron once a day, so use [cron-job.org](https://cron-job.org) (free):
-   create a job that calls `https://basil-brass-rsvp-rust.vercel.app/api/tick?key=<CRON_SECRET>` **every minute**.
-   The dashboard page also moves the event forward each time it refreshes, as a backup.
+4. **Scheduler**: nothing to set up. `.github/workflows/tick.yml` calls `/api/tick` about every 5 minutes
+   from GitHub, and the dashboard page moves the event forward every time it refreshes.
+   Optional, for tighter timing: set `CRON_SECRET` in Vercel (and as a GitHub Actions secret), and add a
+   [cron-job.org](https://cron-job.org) job calling `/api/tick?key=<CRON_SECRET>` every minute.
 
 Gmail allows about 500 emails a day from a personal account, which covers several 120-guest events.
 

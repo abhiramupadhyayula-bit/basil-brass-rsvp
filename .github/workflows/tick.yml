@@ -1,0 +1,20 @@
+# Scheduler: moves live events forward (reads replies, sends due reminders, closes RSVP windows).
+# Runs inside GitHub, so no extra account is needed. GitHub runs it about every 5 minutes
+# (sometimes a little later); the dashboard page also moves events forward while it is open.
+# Optional: for every-minute timing, also point cron-job.org at /api/tick.
+name: RSVP scheduler
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Call /api/tick
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://basil-brass-rsvp-rust.vercel.app' }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --max-time 90 "$APP_URL/api/tick" -H "Authorization: Bearer $CRON_SECRET" || true
